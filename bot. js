@@ -1,0 +1,60 @@
+const { default: makeWASocket, useMultiFileAuthState, DisconnectReason, fetchLatestBaileysVersion } = require('@whiskeysockets/baileys');
+const pino = require('pino');
+const PHONE = '256773402612';
+const OWNER = '256773402612';
+let scores = {};
+let lastPlay = {};
+async function start() {
+  const { state, saveCreds } = await useMultiFileAuthState('auth');
+  const { version } = await fetchLatestBaileysVersion();
+  const sock = makeWASocket({ version, logger: pino({ level: 'silent' }), auth: state, printQRInTerminal: false, browser: ['FANTOM', 'Chrome', '1.0'] });
+  sock.ev.on('creds.update', saveCreds);
+  if (!sock.authState.creds.registered) {
+    console.log('Waiting 10 seconds...');
+    await new Promise(r => setTimeout(r, 10000));
+    try {
+      const code = await sock.requestPairingCode(PHONE);
+      console.log('=================================');
+      console.log('PHONE: 256773402612');
+      console.log('YOUR CODE IS: ' + code);
+      console.log('YOU HAVE 60 SECONDS TO TYPE IT');
+      console.log('=================================');
+    } catch (e) { console.log('Pairing error, retry in 30s:', e.message); setTimeout(start, 30000); return; }
+  }
+  sock.ev.on('connection.update', (u) => {
+    if (u.connection === 'open') console.log('FANTOM CONNECTED ✅');
+    if (u.connection === 'close') {
+      let reason = u.lastDisconnect?.error?.output?.statusCode;
+      if (reason !== DisconnectReason.loggedOut) setTimeout(start, 10000);
+    }
+  });
+  sock.ev.on('messages.upsert', async ({ messages }) => {
+    let m = messages[0];
+    if (!m.message || m.key.fromMe) return;
+    let jid = m.key.remoteJid;
+    let text = m.message.conversation || m.message.extendedTextMessage?.text;
+    if (!text || !text.startsWith('!')) return;
+    let cmd = text.trim().split(' ')[0].toLowerCase();
+    let sender = m.key.participant || m.key.remoteJid;
+    const reply = (t) => sock.sendMessage(jid, { text: t }, { quoted: m });
+    if (cmd === '!ping') reply('🟢 FANTOM ONLINE ✅\nPong! Bot is working');
+    if (cmd === '!menu') reply('*FANTOM BOT MENU*\n\n!ping - check bot\n!play - play game +10\n!mystats - your points\n!leaderboard - top players\n!owner - owner info');
+    if (cmd === '!owner') reply('👑 Owner: FANTOM\n📞 256773402612');
+    if (cmd === '!play') {
+      let now = Date.now();
+      if (now - (lastPlay[sender]||0) < 10000) return reply('⏳ Wait 10 seconds!');
+      lastPlay[sender] = now;
+      scores[sender] = (scores[sender]||0) + 10;
+      reply('🎮 You played! +10 points\nYour total: ' + scores[sender]);
+    }
+    if (cmd === '!mystats') reply('📊 Your points: ' + (scores[sender]||0));
+    if (cmd === '!leaderboard') {
+      let list = Object.entries(scores).sort((a,b)=>b[1]-a[1]).slice(0,10);
+      if (!list.length) return reply('No players yet. Type !play');
+      let out = '*FANTOM LEADERBOARD*\n\n';
+      list.forEach(([id,pts],i)=>{ out += `${i+1}. ${id.split('@')[0]} - ${pts} pts\n`; });
+      reply(out);
+    }
+  });
+}
+start();
